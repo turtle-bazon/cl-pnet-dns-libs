@@ -1,0 +1,76 @@
+LISP            ?= sbcl
+QUICKLISP_SETUP ?= $(HOME)/quicklisp/setup.lisp
+LISP_NAME       := $(notdir $(LISP))
+
+ifeq ($(LISP_NAME),sbcl)
+LISP_BATCH_FLAGS ?= --non-interactive
+LISP_HEAP_FLAGS  ?= --dynamic-space-size 4096
+else ifeq ($(LISP_NAME),ecl)
+LISP_BATCH_FLAGS ?= --norc
+LISP_HEAP_FLAGS  ?=
+else ifneq (,$(filter ccl lx86cl lx86cl64,$(LISP_NAME)))
+CCL_DEFAULT_DIRECTORY ?= $(dir $(abspath $(LISP)))
+export CCL_DEFAULT_DIRECTORY
+LISP_BATCH_FLAGS ?= -n --batch
+LISP_HEAP_FLAGS  ?=
+else
+LISP_BATCH_FLAGS ?= --non-interactive
+LISP_HEAP_FLAGS  ?=
+endif
+
+LISP_FLAGS ?= $(LISP_HEAP_FLAGS)
+
+PNET_BACKEND ?= puma
+SSL_BACKEND ?= lisp
+export PNET_BACKEND SSL_BACKEND
+
+BUILD_DIR ?= $(CURDIR)/build
+FASL_CACHE ?= $(BUILD_DIR)/fasl/$(PNET_BACKEND)-$(SSL_BACKEND)
+ASDF_OUTPUT_TRANSLATIONS := (:output-translations (t ("$(FASL_CACHE)/" :implementation :**/ :*.*.*)) :ignore-inherited-configuration)
+export ASDF_OUTPUT_TRANSLATIONS
+
+CL_PNET_ROOT ?= $(CURDIR)
+export CL_PNET_ROOT
+
+# Load the pnet test helper first: it selects PNET_BACKEND/SSL_BACKEND before
+# cl-pnet is compiled and registers this checkout with ASDF's source registry.
+RUN = $(LISP) $(LISP_FLAGS) $(LISP_BATCH_FLAGS) \
+      --load $(QUICKLISP_SETUP) \
+      --load tests/pnet-backend.lisp
+
+.DEFAULT_GOAL := test
+
+.PHONY: test test-dns test-plain test-dot test-doq test-doh clean-cache clean
+
+test: test-dns test-plain test-dot test-doq test-doh
+
+clean-cache:
+	rm -rf "$(FASL_CACHE)"
+
+clean:
+	rm -rf "$(BUILD_DIR)"
+
+test-dns:
+	$(RUN) --eval '(ql:quickload :cl-pnet-dns-tests)' \
+	  --eval '(asdf:test-system :cl-pnet-dns-tests)' \
+	  --eval '(uiop:quit 0)'
+
+test-plain:
+	$(RUN) --eval '(ql:quickload :cl-pnet-dns-plain-tests)' \
+	  --eval '(asdf:test-system :cl-pnet-dns-plain-tests)' \
+	  --eval '(uiop:quit 0)'
+
+test-dot:
+	$(RUN) --eval '(ql:quickload :cl-pnet-dns-dot-tests)' \
+	  --eval '(asdf:test-system :cl-pnet-dns-dot-tests)' \
+	  --eval '(uiop:quit 0)'
+
+test-doq:
+	$(RUN) --eval '(ql:quickload :cl-pnet-dns-doq-tests)' \
+	  --eval '(asdf:test-system :cl-pnet-dns-doq-tests)' \
+	  --eval '(uiop:quit 0)'
+
+test-doh:
+	$(RUN) --eval '(ql:quickload :cl-pnet-dns-doh-tests)' \
+	  --eval '(asdf:test-system :cl-pnet-dns-doh-tests)' \
+	  --eval '(uiop:quit 0)'
