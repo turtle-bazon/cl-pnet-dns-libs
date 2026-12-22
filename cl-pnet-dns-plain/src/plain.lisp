@@ -8,6 +8,10 @@
 ;;; length-prefixed query, and accumulates until one complete message has
 ;;; arrived. The answer handed to the caller is the bare DNS message.
 ;;;
+;;; A plain-DNS query (:UDP, the default) uses UDP first and retries over TCP
+;;; when the response has the TC (truncated) bit set, as RFC 1123 6.1.3.2 and
+;;; RFC 7766 6.2.3 require.  :TCP forces TCP from the start.
+;;;
 ;;; This is the single plain-DNS transport implementation.  CL-PNET-DNS
 ;;; adapts it to the endpoint/transport registry.
 
@@ -41,6 +45,12 @@
   timer
   delivered-p)
 
+(defun %close-state-socket (state)
+  (let ((socket (plain-query-state-socket state)))
+    (when socket
+      (setf (plain-query-state-socket state) nil)
+      (ignore-errors (cl-pnet:close-connection socket)))))
+
 (defun %settle (state callback result)
   (unless (plain-query-state-delivered-p state)
     (setf (plain-query-state-delivered-p state) t)
@@ -48,10 +58,7 @@
       (when timer
         (setf (plain-query-state-timer state) nil)
         (ignore-errors (cl-pnet:timer-stop timer))))
-    (let ((socket (plain-query-state-socket state)))
-      (when socket
-        (setf (plain-query-state-socket state) nil)
-        (ignore-errors (cl-pnet:close-connection socket))))
+    (%close-state-socket state)
     (when callback
       (funcall callback result))))
 
@@ -64,6 +71,12 @@
 (defun %cancel (state)
   (%settle state nil nil))
 
+(defun %dns-truncated-p (message)
+  "True when the DNS response MESSAGE has the TC (truncated) bit set."
+  (and (typep message '(vector (unsigned-byte 8)))
+       (>= (length message) 12)
+       (not (zerop (logand (aref message 2) #x02)))))
+
 (defun %start-timeout (state timeout)
   (when (and timeout (plusp timeout)
              (not (plain-query-state-delivered-p state)))
@@ -75,27 +88,6 @@
              (%fail state
                     (make-condition 'simple-error
                                     :format-control "DNS query timed out")))))))
-
-(defun %start-udp (state server port)
-  (let ((socket (cl-pnet:make-udp-client "0.0.0.0" 0)))
-    (setf (plain-query-state-socket state) socket)
-    (if (null socket)
-        (%fail state
-               (make-condition 'simple-error
-                               :format-control "Failed to create UDP socket"))
-        (progn
-          (cl-pnet:recv-data
-           socket
-           (lambda (data address)
-             (declare (ignore address))
-             ;; DATA is the socket's borrowed read array.
-             (%deliver state (copy-seq data)))
-           :buffer-size 65535)
-          (cl-pnet:send-to
-           socket
-           (plain-query-state-message state)
-           (list :address server :port port)
-           :on-error (lambda (err) (%fail state err)))))))
 
 (defun %start-tcp (state server port)
   (let ((buffer (make-array 0 :element-type '(unsigned-byte 8))))
@@ -113,22 +105,70 @@
                          (declare (ignore consumed))
                          (when message
                            (%deliver state message))))))))
-      (setf (plain-query-state-socket state)
-            (cl-pnet:tcp-connect
-             server port
-             :on-connect (lambda (conn)
-                           (setf (plain-query-state-socket state) conn)
+      (let ((connecting
+              (cl-pnet:tcp-connect
+               server port
+               :on-connect (lambda (conn)
+                             (if (plain-query-state-delivered-p state)
+                                 (ignore-errors (cl-pnet:tcp-close conn))
+                                 (progn
+                                   (setf (plain-query-state-socket state) conn)
+                                   (cl-pnet:tcp-read conn #'on-read)
+                                   (cl-pnet:send-data
+                                    conn (%frame (plain-query-state-message state))))))
+               :on-error (lambda (err)
                            (unless (plain-query-state-delivered-p state)
-                             (cl-pnet:tcp-read conn #'on-read)
-                             (cl-pnet:send-data
-                              conn (%frame (plain-query-state-message state)))))
-             :on-error (lambda (err) (%fail state err)))))))
+                             (%fail state err))))))
+        (unless (plain-query-state-delivered-p state)
+          (setf (plain-query-state-socket state) connecting))))))
+
+(defun %start-udp (state server port)
+  ;; The socket's address family must match the resolver literal, so an IPv6
+  ;; server gets an IPv6 wildcard local address and IPv4 keeps 0.0.0.0.
+  (let ((local-address (if (and (stringp server)
+                                (find #\: server))
+                           "::"
+                           "0.0.0.0")))
+    (let ((socket (cl-pnet:make-udp-client local-address 0)))
+      (setf (plain-query-state-socket state) socket)
+      (if (null socket)
+          (%fail state
+                 (make-condition 'simple-error
+                                 :format-control "Failed to create UDP socket"))
+          (progn
+            (cl-pnet:recv-data
+             socket
+             (lambda (data address)
+               (declare (ignore address))
+               ;; DATA is the socket's borrowed read array. Ignore stale work
+               ;; from a socket this query already replaced or closed.
+               (when (and (eq socket (plain-query-state-socket state))
+                          (not (plain-query-state-delivered-p state)))
+                 (let ((response (copy-seq data)))
+                   (if (%dns-truncated-p response)
+                       ;; RFC 1123 / RFC 7766: a truncated UDP answer must be
+                       ;; retried over TCP, not handed to the caller.
+                       (progn
+                         (setf (plain-query-state-protocol state) :tcp)
+                         (%close-state-socket state)
+                         (%start-tcp state server port))
+                       (%deliver state response)))))
+             :buffer-size 65535)
+            (cl-pnet:send-to
+             socket
+             (plain-query-state-message state)
+             (list :address server :port port)
+             :on-error (lambda (err)
+                         (when (eq socket (plain-query-state-socket state))
+                           (%fail state err)))))))))
 
 (defun dns-plain-query (message &key server (port 53) (timeout 5)
                                     on-response on-error (protocol :udp))
   "Send a DNS MESSAGE (octet vector) to SERVER:PORT. Calls ON-RESPONSE with
-the response octet vector, or ON-ERROR with a condition. PROTOCOL is :UDP or :TCP.
-Returns the query state and, as a second value, a cancellation function."
+the response octet vector, or ON-ERROR with a condition. PROTOCOL is :UDP or :TCP;
+:UDP (the default) uses UDP and retries over TCP when the response is truncated
+\(TC bit), while :TCP uses TCP directly. Returns the query state and, as a
+second value, a cancellation function."
   (let ((state (make-plain-query-state
                 :protocol protocol
                 :message message

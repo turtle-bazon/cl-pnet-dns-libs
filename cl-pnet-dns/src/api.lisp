@@ -33,7 +33,7 @@
   (timeout 5 :type (or null real)))
 
 (defun dns-default-port (protocol)
-  "The well-known port for PROTOCOL."
+  "The well-known port for PROTOCOL (RFC 1035, 7858, 8484 and 9250)."
   (case protocol
     (:udp 53) (:tcp 53) (:dot 853) (:doh 443) (:doq 853)
     (t (error "CL-PNET-DNS: unknown protocol ~S" protocol))))
@@ -41,9 +41,13 @@
 (defun make-dns-endpoint (&key (protocol :udp) (host "127.0.0.1") port
                                server-name (path "/dns-query") (verify t)
                                ca-certificates (http-version :1.1) (timeout 5))
-  "Describe an upstream resolver. PROTOCOL is one of :UDP :TCP :DOT :DOH :DOQ.
-PORT defaults to the protocol's well-known port. SERVER-NAME is the TLS
-server name (SNI / DoH Host); it defaults to HOST."
+  "Describe an upstream DNS resolver at HOST (an IP address or hostname).
+PROTOCOL defaults to :UDP, plain DNS on port 53: the plain transport uses UDP
+first and retries over TCP when a response is truncated (RFC 1123 6.1.3.2,
+RFC 7766 6.2.3).  :TCP forces TCP.  :DOT, :DOH and :DOQ select the encrypted
+DNS protocols on their standard ports.  PORT defaults to the protocol's
+well-known port. SERVER-NAME is the TLS server name (SNI / DoH Host); it
+defaults to HOST with the secure protocols."
   (unless (member protocol '(:udp :tcp :dot :doh :doq))
     (error "CL-PNET-DNS: unknown protocol ~S" protocol))
   (%make-dns-endpoint :protocol protocol

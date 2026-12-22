@@ -22,12 +22,16 @@ TLS comes from [`cl-ssl`](https://github.com/turtle-bazon/cl-ssl) through
 ## Example
 
 `cl-pnet-dns` encodes the DNS message and calls back with the answer as a
-plain DNS message, unwrapped from the transport:
+plain DNS message, unwrapped from the transport. The default endpoint is
+plain DNS at the resolver's IP address on port 53: it uses UDP first and
+automatically retries over TCP when a response is truncated (RFC 1123 6.1.3.2,
+RFC 7766 6.2.3). Pass `:protocol :tcp` only to force TCP, or `:protocol :dot`,
+`:protocol :doq` or `:protocol :doh` for an encrypted DNS resolver.
 
 ```lisp
 (defun resolve-a (name &key (server "127.0.0.1") (port 53))
   (let* ((endpoint (cl-pnet-dns:make-dns-endpoint
-                    :protocol :udp :host server :port port :timeout 5))
+                    :host server :port port :timeout 5))
          (query (cl-pnet-dns:encode-dns-message
                  (cl-pnet-dns:make-dns-query name
                                              :type cl-pnet-dns:+dns-type-a+
