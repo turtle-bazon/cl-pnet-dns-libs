@@ -1,6 +1,7 @@
 LISP            ?= sbcl
 QUICKLISP_SETUP ?= $(HOME)/quicklisp/setup.lisp
-LISP_NAME       := $(notdir $(LISP))
+# Use the shell so a Lisp path containing spaces is not split by notdir.
+LISP_NAME       := $(shell basename "$(LISP)")
 
 # The helper selects PNET_BACKEND/SSL_BACKEND before cl-pnet is compiled and
 # registers this checkout with ASDF's source registry.
@@ -40,7 +41,7 @@ export CL_PNET_ROOT
 
 # Load the pnet test helper first: it selects PNET_BACKEND/SSL_BACKEND before
 # cl-pnet is compiled and registers this checkout with ASDF's source registry.
-RUN = $(LISP) $(LISP_FLAGS) $(LISP_BATCH_FLAGS) \
+RUN = "$(LISP)" $(LISP_FLAGS) $(LISP_BATCH_FLAGS) \
       --load "$(QUICKLISP_SETUP)" \
       --load tests/pnet-backend.lisp
 
