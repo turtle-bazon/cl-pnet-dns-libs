@@ -2,15 +2,21 @@ LISP            ?= sbcl
 QUICKLISP_SETUP ?= $(HOME)/quicklisp/setup.lisp
 LISP_NAME       := $(notdir $(LISP))
 
-ifeq ($(LISP_NAME),sbcl)
+# The helper selects PNET_BACKEND/SSL_BACKEND before cl-pnet is compiled and
+# registers this checkout with ASDF's source registry.
+ifneq (,$(filter sbcl sbcl.exe,$(LISP_NAME)))
 LISP_BATCH_FLAGS ?= --non-interactive
 LISP_HEAP_FLAGS  ?= --dynamic-space-size 4096
-else ifeq ($(LISP_NAME),ecl)
+else ifneq (,$(filter ecl ecl.exe,$(LISP_NAME)))
 LISP_BATCH_FLAGS ?= --norc
 LISP_HEAP_FLAGS  ?=
-else ifneq (,$(filter ccl lx86cl lx86cl64,$(LISP_NAME)))
+else ifneq (,$(filter ccl lx86cl lx86cl64 lx86cl64.exe lx86cl.exe wx86cl wx86cl64 wx86cl64.exe wx86cl.exe darm64cl,$(LISP_NAME)))
+# Kernel binaries carry their image beside themselves; the FreeBSD/Homebrew
+# `ccl` wrapper sets its own image directory.
+ifneq (,$(filter lx86cl lx86cl64 lx86cl64.exe lx86cl.exe wx86cl wx86cl64 wx86cl64.exe wx86cl.exe darm64cl,$(LISP_NAME)))
 CCL_DEFAULT_DIRECTORY ?= $(dir $(abspath $(LISP)))
 export CCL_DEFAULT_DIRECTORY
+endif
 LISP_BATCH_FLAGS ?= -n --batch
 LISP_HEAP_FLAGS  ?=
 else
@@ -35,7 +41,7 @@ export CL_PNET_ROOT
 # Load the pnet test helper first: it selects PNET_BACKEND/SSL_BACKEND before
 # cl-pnet is compiled and registers this checkout with ASDF's source registry.
 RUN = $(LISP) $(LISP_FLAGS) $(LISP_BATCH_FLAGS) \
-      --load $(QUICKLISP_SETUP) \
+      --load "$(QUICKLISP_SETUP)" \
       --load tests/pnet-backend.lisp
 
 .DEFAULT_GOAL := test

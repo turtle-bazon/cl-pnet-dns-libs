@@ -65,7 +65,8 @@ asynchronous forms report success and failure on the event loop.
 
 ## Portability
 
-The systems are tested on **SBCL, Clozure CL and ECL**.
+The systems are tested on **SBCL, Clozure CL and ECL** on Linux, macOS,
+Windows and FreeBSD.
 
 ## License
 
